@@ -7,6 +7,8 @@ final class EditorController {
     weak var webView: WKWebView?
     var initialHTML = ""
     var onChange: (() -> Void)?
+    /// Files dropped onto the editor become attachments.
+    var onDropFiles: (([URL]) -> Void)?
 
     func html() async -> String {
         guard let wv = webView else { return initialHTML }
@@ -38,7 +40,8 @@ struct RichEditor: NSViewRepresentable {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = .nonPersistent()
         cfg.userContentController.add(context.coordinator, name: "changed")
-        let wv = WKWebView(frame: .zero, configuration: cfg)
+        let wv = EditorWebView(frame: .zero, configuration: cfg)
+        wv.onDropFiles = { [weak controller] urls in controller?.onDropFiles?(urls) }
         wv.navigationDelegate = context.coordinator
         wv.setValue(false, forKey: "drawsBackground")
         controller.webView = wv
@@ -134,5 +137,42 @@ struct EditorToolbar: View {
         Button { controller.exec(cmd, value) } label: { Image(systemName: icon).frame(width: 22, height: 20) }
             .buttonStyle(.borderless)
             .help(help)
+    }
+}
+
+/// The editor's web view. The web view takes every drop over the text, so a
+/// SwiftUI drop handler on the window never sees files dropped there. File
+/// drops are taken here and handed to the composer as attachments; text and
+/// other drags still go to the editor as usual.
+final class EditorWebView: WKWebView {
+    var onDropFiles: (([URL]) -> Void)?
+
+    private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
+        info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? super.draggingEntered(sender) : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? super.draggingUpdated(sender) : .copy
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        fileURLs(sender).isEmpty ? super.prepareForDragOperation(sender) : true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        guard !urls.isEmpty else { return super.performDragOperation(sender) }
+        onDropFiles?(urls)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if let sender, !fileURLs(sender).isEmpty { return }
+        super.concludeDragOperation(sender)
     }
 }

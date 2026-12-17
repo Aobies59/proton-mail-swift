@@ -372,7 +372,10 @@ struct ComposeView: View {
             bottomBar
         }
         .navigationTitle(model.subject.isEmpty ? "New Message" : model.subject)
-        .task { await model.setup(request) }
+        .task {
+            model.editor.onDropFiles = { [weak model] urls in model?.addFiles(urls) }
+            await model.setup(request)
+        }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             for p in providers {
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
