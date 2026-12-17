@@ -7,8 +7,10 @@ import UserNotifications
 struct LoadedMessage: Identifiable {
     var message: Message
     var html: String          // sanitized-for-display HTML (cid: images inlined)
-    var text: String
+    var text: String          // plain-text part, if the mail had one
     var attachments: [DisplayAttachment]
+    /// Worked out once off the main thread: the check is slow on big mails.
+    var hasRemoteContent = false
     var error: String?
     var id: String { message.id }
 }
@@ -364,15 +366,24 @@ final class AppModel {
 
     private func openThread(_ item: MailItem) async {
         loadingThread = true
-        threadSubject = item.subject
-        thread = []
         defer { loadingThread = false }
         do {
             // 1. Show whatever is cached right away.
             var shownIDs: [String] = []
-            if let cached = await cachedMetas(for: item) {
+            let cm = await cachedMetas(for: item)
+            if cm == nil {
+                // Nothing cached: show the spinner while it downloads.
+                threadSubject = item.subject
+                thread = []
+            }
+            if let cached = cm {
                 let visible = visibleThread(cached)
-                thread = await loadAll(visible)
+                let all = await loadAll(visible)
+                if Task.isCancelled { return }
+                // Swap straight from the old thread to the new one: blanking it
+                // first tore down and rebuilt every view for nothing.
+                threadSubject = item.subject
+                thread = all
                 shownIDs = visible.map(\.id)
                 if Task.isCancelled { return }
             }
@@ -380,12 +391,9 @@ final class AppModel {
             let fresh = visibleThread(try await fetchMetas(for: item))
             if Task.isCancelled { return }
             if fresh.map(\.id) != shownIDs || thread.isEmpty {
-                var loaded: [LoadedMessage] = []
-                for m in fresh {
-                    if Task.isCancelled { return }
-                    loaded.append(await loadMessage(m))
-                    thread = loaded
-                }
+                let loaded = await loadAll(fresh)
+                if Task.isCancelled { return }
+                thread = loaded
             } else {
                 // Same messages: just refresh flags/labels.
                 for i in thread.indices { if let m = fresh.first(where: { $0.id == thread[i].id }) { thread[i].message.unread = m.unread; thread[i].message.labelIDs = m.labelIDs } }
@@ -408,10 +416,14 @@ final class AppModel {
         return m
     }
 
+    /// Loads a thread's messages in parallel, keeping their order.
     private func loadAll(_ metas: [Message]) async -> [LoadedMessage] {
-        var out: [LoadedMessage] = []
-        for m in metas { out.append(await loadMessage(m)) }
-        return out
+        await withTaskGroup(of: (Int, LoadedMessage).self) { group in
+            for (i, m) in metas.enumerated() { group.addTask { (i, await self.loadMessage(m)) } }
+            var out = [LoadedMessage?](repeating: nil, count: metas.count)
+            for await (i, lm) in group { out[i] = lm }
+            return out.compactMap { $0 }
+        }
     }
 
     /// Thread metadata from the disk cache, if still valid for this list row.
@@ -509,36 +521,45 @@ final class AppModel {
             let addressID = full.addressID ?? ""
             let body = full.body ?? ""
             let mime = full.mimeType ?? "text/html"
-            let dec = try await Task.detached {
-                try Crypto.decryptMessage(addressID: addressID, body: body, mimeType: mime)
+            let remoteAtts = full.attachments ?? []
+            // Decrypting, parsing and inlining images can take a while on big
+            // mails: keep all of it off the main thread so the UI never stalls.
+            let (decHTML, decText, atts) = try await Task.detached(priority: .userInitiated) {
+                let dec = try Crypto.decryptMessage(addressID: addressID, body: body, mimeType: mime)
+                var atts: [DisplayAttachment] = remoteAtts.map {
+                    DisplayAttachment(id: $0.id, name: $0.name ?? "attachment", size: $0.size ?? 0,
+                                      mimeType: $0.mimeType ?? "application/octet-stream",
+                                      inline: $0.isInline && $0.contentID != nil, remote: $0, localData: nil)
+                }
+                atts += dec.mimeAttachments.map {
+                    DisplayAttachment(id: $0.id.uuidString, name: $0.name, size: $0.data.count, mimeType: $0.mimeType,
+                                      inline: $0.inline && !$0.contentID.isEmpty, remote: nil, localData: $0.data)
+                }
+                var html = dec.html.isEmpty ? HTMLUtil.textToHTML(dec.text) : dec.html
+                if html.contains("cid:") {
+                    for a in dec.mimeAttachments where !a.contentID.isEmpty {
+                        html = html.replacingOccurrences(of: "cid:\(a.contentID)",
+                            with: "data:\(a.mimeType);base64,\(a.data.base64EncodedString())")
+                    }
+                }
+                return (html, dec.text, atts)
             }.value
-
-            var atts: [DisplayAttachment] = (full.attachments ?? []).map {
-                DisplayAttachment(id: $0.id, name: $0.name ?? "attachment", size: $0.size ?? 0,
-                                  mimeType: $0.mimeType ?? "application/octet-stream",
-                                  inline: $0.isInline && $0.contentID != nil, remote: $0, localData: nil)
-            }
-            atts += dec.mimeAttachments.map {
-                DisplayAttachment(id: $0.id.uuidString, name: $0.name, size: $0.data.count, mimeType: $0.mimeType,
-                                  inline: $0.inline && !$0.contentID.isEmpty, remote: nil, localData: $0.data)
-            }
-            var html = dec.html
-            if html.isEmpty { html = HTMLUtil.textToHTML(dec.text) }
-            // Inline cid: images, as the web client does.
-            if html.contains("cid:") {
-                for a in full.attachments ?? [] {
-                    guard let cid = a.contentID, html.contains("cid:\(cid)"),
+            // Inline cid: images stored as Proton attachments, as the web client does.
+            var replacements: [(String, String)] = []
+            if decHTML.contains("cid:") {
+                for a in remoteAtts {
+                    guard let cid = a.contentID, decHTML.contains("cid:\(cid)"),
                           let data = try? await attachmentData(a, addressID: addressID) else { continue }
-                    html = html.replacingOccurrences(of: "cid:\(cid)",
-                        with: "data:\(a.mimeType ?? "image/png");base64,\(data.base64EncodedString())")
-                }
-                for a in dec.mimeAttachments where !a.contentID.isEmpty {
-                    html = html.replacingOccurrences(of: "cid:\(a.contentID)",
-                        with: "data:\(a.mimeType);base64,\(a.data.base64EncodedString())")
+                    replacements.append(("cid:\(cid)", "data:\(a.mimeType ?? "image/png");base64,\(data.base64EncodedString())"))
                 }
             }
-            let lm = LoadedMessage(message: full, html: html, text: dec.text.isEmpty ? HTMLUtil.htmlToText(html) : dec.text,
-                                   attachments: atts, error: nil)
+            let (html, hasRemote, text) = await Task.detached(priority: .userInitiated) {
+                var h = decHTML
+                for (from, to) in replacements { h = h.replacingOccurrences(of: from, with: to) }
+                return (h, HTMLUtil.hasRemoteContent(h), decText.isEmpty ? HTMLUtil.quickText(h) : decText)
+            }.value
+            var lm = LoadedMessage(message: full, html: html, text: text, attachments: atts, error: nil)
+            lm.hasRemoteContent = hasRemote
             if !full.isDraft { bodyCache[meta.id] = lm }
             return lm
         } catch {

@@ -233,6 +233,11 @@ struct MailCommands: Commands {
                 .keyboardShortcut("r")
         }
         CommandMenu("Go") {
+            // J / K in the main window; listed here so they can be found.
+            Button("Next Message (J)") { model.selectAdjacent(1) }.disabled(model.items.isEmpty)
+            Button("Previous Message (K)") { model.selectAdjacent(-1) }.disabled(model.items.isEmpty)
+            Button("Close Message (Esc)") { model.closeMail() }.disabled(model.selection.isEmpty)
+            Divider()
             ForEach(Array(SystemLabel.allCases.enumerated()), id: \.element) { i, l in
                 if i < 9 {
                     Button(l.title) { model.selectedLabel = l.rawValue }

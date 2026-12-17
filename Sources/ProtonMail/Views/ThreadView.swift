@@ -26,25 +26,31 @@ struct ThreadView: View {
             }
         }
         .toolbar {
+            // The buttons always exist and are only disabled: adding and
+            // removing toolbar items re-lays out the whole window, which made
+            // every mail take about half a second longer to open.
             ToolbarItemGroup {
-                if model.selection.count == 1, let last = replyTarget {
-                    Button { ComposeLauncher.open(.init(kind: .reply, messageID: last)) } label: {
-                        Label("Reply", systemImage: "arrowshape.turn.up.left")
-                    }
-                    Button { ComposeLauncher.open(.init(kind: .replyAll, messageID: last)) } label: {
-                        Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
-                    }
-                    Button { ComposeLauncher.open(.init(kind: .forward, messageID: last)) } label: {
-                        Label("Forward", systemImage: "arrowshape.turn.up.right")
-                    }
+                let target = model.selection.count == 1 ? replyTarget : nil
+                Button { if let target { ComposeLauncher.open(.init(kind: .reply, messageID: target)) } } label: {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left")
                 }
-                if !model.selection.isEmpty {
-                    Button { model.archive(model.selectedIDs) } label: { Label("Archive", systemImage: "archivebox") }
-                    Button { model.trash(model.selectedIDs) } label: { Label("Trash", systemImage: "trash") }
-                    Menu {
-                        ItemMenu(ids: model.selectedIDs)
-                    } label: { Label("More", systemImage: "ellipsis.circle") }
+                .disabled(target == nil)
+                Button { if let target { ComposeLauncher.open(.init(kind: .replyAll, messageID: target)) } } label: {
+                    Label("Reply All", systemImage: "arrowshape.turn.up.left.2")
                 }
+                .disabled(target == nil)
+                Button { if let target { ComposeLauncher.open(.init(kind: .forward, messageID: target)) } } label: {
+                    Label("Forward", systemImage: "arrowshape.turn.up.right")
+                }
+                .disabled(target == nil)
+                Button { model.archive(model.selectedIDs) } label: { Label("Archive", systemImage: "archivebox") }
+                    .disabled(model.selection.isEmpty)
+                Button { model.trash(model.selectedIDs) } label: { Label("Trash", systemImage: "trash") }
+                    .disabled(model.selection.isEmpty)
+                Menu {
+                    ItemMenu(ids: model.selectedIDs)
+                } label: { Label("More", systemImage: "ellipsis.circle") }
+                .disabled(model.selection.isEmpty)
             }
         }
     }
@@ -69,7 +75,7 @@ struct ThreadView: View {
                                     || model.thread.count == 1)
                             .id(lm.id)
                     }
-                    if model.loadingThread { ProgressView().frame(maxWidth: .infinity) }
+                    if model.loadingThread && model.thread.isEmpty { ProgressView().frame(maxWidth: .infinity) }
                 }
                 .padding(18)
             }
@@ -110,7 +116,7 @@ struct MessageCard: View {
                     if m.isPhishing {
                         banner("This message looks like phishing. Be careful with links and attachments.", color: .red)
                     }
-                    if !(allowRemote || model.loadRemoteContent) && HTMLUtil.hasRemoteContent(loaded.html) {
+                    if !(allowRemote || model.loadRemoteContent) && loaded.hasRemoteContent {
                         HStack {
                             Image(systemName: "photo.badge.exclamationmark")
                             Text("Remote content was blocked to protect your privacy.").font(.callout)

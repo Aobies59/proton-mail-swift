@@ -20,6 +20,24 @@ enum HTMLUtil {
         return attr.string
     }
 
+    /// Fast, rough plain text of an HTML mail, for previews. Converting with
+    /// the system HTML importer took 0.1 to 2 seconds per mail on the main
+    /// thread, which was the main cause of slow loading.
+    static func quickText(_ html: String, limit: Int = 600) -> String {
+        var s = String(html.prefix(200_000))
+        for pattern in [#"(?is)<(style|script|head|title)\b.*?</\1>"#, #"(?s)<!--.*?-->"#] {
+            s = s.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        }
+        s = s.replacingOccurrences(of: #"(?i)<br\s*/?>|</(p|div|tr|li|h\d)>"#, with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
+        for (e, c) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&zwnj;", ""), ("&#8203;", "")] {
+            s = s.replacingOccurrences(of: e, with: c)
+        }
+        s = s.replacingOccurrences(of: #"[ \t\u{00A0}]+"#, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"\s*\n\s*"#, with: "\n", options: .regularExpression)
+        return String(s.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+    }
+
     /// Does the HTML reference remote resources that we block by default?
     static func hasRemoteContent(_ html: String) -> Bool {
         html.range(of: #"(src|background|srcset)\s*=\s*["']?\s*https?://|url\(\s*['"]?https?://"#,
@@ -60,18 +78,19 @@ struct MessageWebView: NSViewRepresentable {
         guard blockRules == nil else { return }
         blockRules = try? await WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "ProtonMailSwiftBlockRemote", encodedContentRuleList: rulesJSON)
+        WebViewPool.warmUp()
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> WKWebView {
-        let cfg = WKWebViewConfiguration()
-        cfg.defaultWebpagePreferences.allowsContentJavaScript = false
-        cfg.websiteDataStore = .nonPersistent()
-        let wv = NoScrollWebView(frame: .zero, configuration: cfg)
+        let wv = WebViewPool.dequeue()
         wv.navigationDelegate = context.coordinator
-        wv.setValue(false, forKey: "drawsBackground")
         return wv
+    }
+
+    static func dismantleNSView(_ wv: WKWebView, coordinator: Coordinator) {
+        if let wv = wv as? NoScrollWebView { WebViewPool.recycle(wv) }
     }
 
     func updateNSView(_ wv: WKWebView, context: Context) {
@@ -91,7 +110,23 @@ struct MessageWebView: NSViewRepresentable {
         var loadedKey = ""
         init(_ p: MessageWebView) { parent = p }
 
+        private var sizing: Task<Void, Never>?
+
+        /// Size to the text as soon as it is laid out, without waiting for
+        /// remote images (didFinish waits for every one of them).
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            sizing?.cancel()
+            sizing = Task { @MainActor [weak self, weak webView] in
+                for _ in 0..<40 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard let self, let webView, !Task.isCancelled else { return }
+                    self.measure(webView)
+                }
+            }
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            sizing?.cancel()
             measure(webView)
             // Images may change the layout after load.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { self.measure(webView) }
@@ -99,7 +134,7 @@ struct MessageWebView: NSViewRepresentable {
 
         private func measure(_ webView: WKWebView) {
             webView.evaluateJavaScript("Math.max(document.body.scrollHeight, document.documentElement.scrollHeight)") { r, _ in
-                if let h = r as? CGFloat, h > 0, abs(h - self.parent.height) > 1 {
+                if let h = r as? CGFloat, h > 0, abs(h + 4 - self.parent.height) > 1 {
                     DispatchQueue.main.async { self.parent.height = h + 4 }
                 }
             }
@@ -129,4 +164,48 @@ struct MessageWebView: NSViewRepresentable {
 /// Lets the outer SwiftUI ScrollView handle scrolling.
 final class NoScrollWebView: WKWebView {
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
+}
+
+/// Creating a web view and starting its web process took about 0.4 s per
+/// mail. Views are made once with one shared private data store, started
+/// ahead of time, and reused when a mail is closed.
+@MainActor
+enum WebViewPool {
+    private static let dataStore = WKWebsiteDataStore.nonPersistent()
+    private static var spare: [NoScrollWebView] = []
+    private static let maxSpare = 6
+
+    private static func make() -> NoScrollWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = false
+        cfg.websiteDataStore = dataStore
+        let wv = NoScrollWebView(frame: .zero, configuration: cfg)
+        wv.setValue(false, forKey: "drawsBackground")
+        return wv
+    }
+
+    /// Starts the web process and keeps a few views ready.
+    static func warmUp() {
+        while spare.count < 3 {
+            let wv = make()
+            wv.loadHTMLString("<!DOCTYPE html><html><body></body></html>", baseURL: nil)
+            spare.append(wv)
+        }
+    }
+
+    static func dequeue() -> NoScrollWebView {
+        let wv = spare.popLast() ?? make()
+        if spare.isEmpty { DispatchQueue.main.async { warmUp() } }
+        return wv
+    }
+
+    static func recycle(_ wv: NoScrollWebView) {
+        wv.navigationDelegate = nil
+        wv.stopLoading()
+        wv.configuration.userContentController.removeAllContentRuleLists()
+        guard spare.count < maxSpare else { return }
+        wv.removeFromSuperview()
+        wv.loadHTMLString("<!DOCTYPE html><html><body></body></html>", baseURL: nil)
+        spare.append(wv)
+    }
 }
