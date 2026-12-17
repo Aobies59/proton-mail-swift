@@ -236,6 +236,13 @@ final class AppModel {
 
     // MARK: - Loading
 
+    /// ⌘R / Refresh / Check for New Mail: pull new events (so new mail also
+    /// notifies), then reload counts, folders and the current list.
+    func checkForNewMail() async {
+        await pollEvents()
+        await refreshAll()
+    }
+
     func refreshAll() async {
         isRefreshing = true
         defer { isRefreshing = false }

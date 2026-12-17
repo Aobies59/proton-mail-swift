@@ -27,9 +27,10 @@ struct MailView: View {
                 .help("New message (⌘N)")
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Button { Task { await model.refreshAll() } } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
+                Button { Task { await model.checkForNewMail() } } label: {
+                    Label("Check for New Mail", systemImage: "arrow.clockwise")
                 }
+                .help("Check for new mail (⌘R)")
                 .disabled(model.isRefreshing)
                 Menu {
                     Toggle("Unread only", isOn: $model.unreadOnly)

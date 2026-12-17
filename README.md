@@ -60,7 +60,7 @@ Proton's official Bridge (IMAP/SMTP) only works on paid plans, but Proton's REST
 - Contacts window
 - Settings: conversation mode, remote content, mark-as-read, notifications, poll interval; address display names and signatures
 - `mailto:` handler
-- Keyboard shortcuts: ⌘N, ⌘R, ⇧⌘R, ⇧⌘F, ⇧⌘U, ⇧⌘L, ⌃⌘A, ⌘⌫, ⌘1…9, plus single keys in the main window: Esc closes the open mail, J / K next / previous mail, D archive (and open the next), S read / unread
+- Keyboard shortcuts: ⌘N new message, ⌘R check for new mail, ⌥⌘R reply, ⇧⌘R reply all, ⇧⌘F, ⇧⌘U, ⇧⌘L, ⌃⌘A, ⌘⌫, ⌘1…9, plus single keys in the main window: Esc closes the open mail, J / K next / previous mail, D archive (and open the next), S read / unread
 
 ## Status
 

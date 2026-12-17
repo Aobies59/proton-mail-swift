@@ -210,7 +210,7 @@ struct MailCommands: Commands {
             let ids = model.selectedIDs
             let one = singleMessageID
             Button("Reply") { if let one { ComposeLauncher.open(.init(kind: .reply, messageID: one)) } }
-                .keyboardShortcut("r").disabled(one == nil)
+                .keyboardShortcut("r", modifiers: [.command, .option]).disabled(one == nil)
             Button("Reply All") { if let one { ComposeLauncher.open(.init(kind: .replyAll, messageID: one)) } }
                 .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(one == nil)
             Button("Forward") { if let one { ComposeLauncher.open(.init(kind: .forward, messageID: one)) } }
@@ -229,8 +229,8 @@ struct MailCommands: Commands {
             Button("Move to Inbox") { model.move(ids, to: SystemLabel.inbox.rawValue) }
                 .keyboardShortcut("i", modifiers: [.command, .shift]).disabled(ids.isEmpty)
             Divider()
-            Button("Refresh") { Task { await model.refreshAll() } }
-                .keyboardShortcut("r", modifiers: [.command, .option])
+            Button("Check for New Mail") { Task { await model.checkForNewMail() } }
+                .keyboardShortcut("r")
         }
         CommandMenu("Go") {
             ForEach(Array(SystemLabel.allCases.enumerated()), id: \.element) { i, l in
@@ -288,7 +288,7 @@ struct MenuBarMenu: View {
             Divider()
             Button("Open Proton Mail") { ComposeLauncher.showMain() }
             Button("New Message") { ComposeLauncher.open(.init(kind: .new)) }
-            Button("Check for New Mail") { Task { await model.pollEvents(); await model.refreshAll() } }
+            Button("Check for New Mail") { Task { await model.checkForNewMail() } }
             Button("Send Test Notification") { Task { if let e = await model.sendTestNotification() { model.errorMessage = e } } }
         } else {
             Text(model.phase == .launching ? "Unlocking…" : "Not signed in")
