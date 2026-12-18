@@ -34,3 +34,35 @@ else
   codesign --force --sign - "$APP"   # ad-hoc: Keychain access must be re-allowed after each rebuild
 fi
 echo "Built $APP"
+
+# Install into /Applications (override with INSTALL_DIR; empty = build only).
+INSTALL_DIR="${INSTALL_DIR-/Applications}"
+[ -z "$INSTALL_DIR" ] && exit 0
+BUNDLE_ID="com.aobies.protonmailswift"
+DEST="$INSTALL_DIR/$(basename "$APP")"
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+WAS_RUNNING=0
+if pgrep -x ProtonMail >/dev/null; then
+  WAS_RUNNING=1
+  echo "==> Quitting the running app"
+  osascript -e "quit app id \"$BUNDLE_ID\"" >/dev/null 2>&1 || true
+  for _ in $(seq 1 50); do pgrep -x ProtonMail >/dev/null || break; sleep 0.2; done
+  if pgrep -x ProtonMail >/dev/null; then
+    echo "The app did not quit; quit it and run this again." >&2
+    exit 1
+  fi
+fi
+
+echo "==> Installing to $DEST"
+rm -rf "$DEST"
+ditto "$APP" "$DEST"
+# Only the installed copy should handle mailto: links and notifications.
+"$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+"$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
+echo "Installed $DEST"
+
+if [ "$WAS_RUNNING" = 1 ]; then
+  echo "==> Starting the installed app"
+  open "$DEST"
+fi

@@ -89,6 +89,8 @@ open "build/Proton Mail Swift.app"
 
 `build.sh` builds the Go crypto core, then the Swift app, then a `.app` bundle. It signs the bundle with your Apple Development certificate if one is found, otherwise ad-hoc. Signing with a certificate keeps Keychain access across rebuilds.
 
+The app is installed to `/Applications/Proton Mail Swift.app`. If it is running, `build.sh` quits it first and starts the new copy afterwards. To build without installing, run `INSTALL_DIR= ./build.sh` (the bundle is then only in `build/`); to install elsewhere, set `INSTALL_DIR` to that folder.
+
 The app icon is Apple Mail's own icon. `build.sh` copies it from this Mac's Mail app at build time, so Apple's artwork is never stored in this repo or published with it.
 
 Crypto tests, including a live check that SRP accepts Proton's signed modulus:
